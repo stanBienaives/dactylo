@@ -25,6 +25,7 @@ Prérequis : macOS 14 ou plus récent, Mac Apple Silicon ou Intel.
   le souligné. Pendant la correction (1 à 2 s), elle est grisée et on peut continuer à taper.
 - **Entrée** : corrige et valide. Une seconde Entrée envoie le message ou va à la ligne.
 - **Échap** : valide tel quel, sans correction.
+- Textes de moins de 10 caractères (« ok merci. ») : validés tels quels, sans attente.
 - Flèches, Tab, raccourcis ⌘ ou ⌃, clic ailleurs : valide tel quel.
 - En cas d'échec (réseau, clé invalide, délai dépassé), le texte brut est inséré : rien n'est perdu.
 
@@ -47,6 +48,7 @@ automatiquement par macOS. Rien n'est conservé localement, sauf si vous activez
 | `model` | `claude-haiku-5-5` | Modèle de correction |
 | `log_text` | `false` | Écrit le texte avant/après dans le log (pour régler le prompt) |
 | `timeout` | `8` | Délai max en secondes avant insertion du texte brut |
+| `min_chars` | `10` | En dessous de ce nombre de caractères, le texte est validé sans correction |
 
 Après une modification : `pkill -x Dactylo` (macOS le relance à la frappe suivante).
 Log : `~/Library/Logs/Dactylo.log`.

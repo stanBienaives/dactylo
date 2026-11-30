@@ -11,6 +11,8 @@ struct Config {
     let logText: Bool
     /// Délai max d'attente de la correction avant d'insérer le texte brut.
     let timeout: TimeInterval
+    /// En dessous de ce nombre de caractères (espaces de bord exclus), pas de correction.
+    let minChars: Int
 
     static var path: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -28,7 +30,8 @@ struct Config {
             apiKey: (key?.isEmpty ?? true) ? nil : key,
             model: json["model"] as? String ?? "claude-haiku-5-5",
             logText: json["log_text"] as? Bool ?? false,
-            timeout: json["timeout"] as? Double ?? 8
+            timeout: json["timeout"] as? Double ?? 8,
+            minChars: json["min_chars"] as? Int ?? 10
         )
     }
 }

@@ -94,7 +94,8 @@ class DactyloInputController: IMKInputController {
 
     private func startCorrection(_ client: IMKTextInput) {
         let segment = tail
-        guard !segment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        // Texte trop court : la correction apporte peu et l'attente se sent, on valide tel quel.
+        guard segment.trimmingCharacters(in: .whitespacesAndNewlines).count >= Config.shared.minChars else {
             commitRaw(client)
             return
         }
