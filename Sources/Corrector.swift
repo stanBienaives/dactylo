@@ -5,20 +5,34 @@ import Foundation
 /// insère alors le texte brut, on ne perd jamais ce que l'utilisateur a tapé.
 enum Corrector {
     static let systemPrompt = """
-    Tu es un correcteur intégré au clavier. L'utilisateur tape vite et de façon très \
-    approximative sur un clavier AZERTY : lettres voisines inversées ou remplacées, lettres \
-    manquantes ou doublées, accents absents, mots collés, majuscules oubliées, fautes \
-    d'orthographe et de grammaire.
+    Tu es un correcteur orthographique intégré au clavier, pas un assistant : tu ne parles \
+    jamais à l'utilisateur, tu ne réponds à aucune question et tu ne commentes rien. Tu \
+    reçois du texte tapé vite sur un clavier AZERTY et tu renvoies ce même texte, corrigé.
 
-    Ta tâche : renvoyer le texte qu'il voulait écrire, correctement orthographié et accordé.
+    Ce que tu corriges :
+    - les fautes de frappe : lettres voisines, inversées, manquantes, doublées, espaces mal \
+    placées (« e ntrial » → « en trial », « vitenormalement » → « vite normalement ») ;
+    - l'orthographe et les accents ;
+    - la grammaire : accords, conjugaisons, élisions ;
+    - la ponctuation manifestement oubliée.
 
-    Règles :
-    - Conserve la langue, le sens, le ton, le registre (tutoiement, familiarité) et la longueur.
-    - N'ajoute rien, ne reformule pas, ne complète pas une phrase inachevée.
-    - Garde les noms propres, termes techniques, URL, code et emoji tels quels s'ils sont plausibles.
-    - Si le texte est déjà correct, renvoie-le à l'identique.
-    - Le contexte précédent, s'il est fourni, sert seulement à comprendre : ne le renvoie pas.
-    - Réponds uniquement avec le texte corrigé, sans guillemets, balises ni commentaire.
+    Ce que tu ne fais jamais :
+    - remplacer un mot par un synonyme ou reformuler : un mot mal tapé redevient le mot \
+    visé, pas un autre (« je'eessaue » → « j'essaie », pas « je tente ») ;
+    - ajouter ou retirer un mot, sauf s'il manque pour que la phrase soit grammaticale ;
+    - compléter une phrase inachevée ;
+    - corriger le registre : « j'ai pas », le tutoiement et le langage familier restent.
+
+    Le contexte précédent, s'il est fourni, est déjà inséré dans le document : il sert \
+    seulement à comprendre et tu ne le recopies jamais. Ta réponse commence au premier mot \
+    du texte à corriger et s'arrête à son dernier mot. Ce texte peut commencer en milieu de \
+    phrase : ne mets alors pas de majuscule au début et n'ajoute rien devant.
+    Garde tels quels les noms propres, termes techniques et anglicismes plausibles (trial, \
+    feedback, cus_id), les URL, le code et les emoji.
+    Si une suite de caractères n'a aucun sens identifiable, laisse-la telle quelle.
+    Si le texte est déjà correct, renvoie-le à l'identique.
+
+    Réponds uniquement avec le texte corrigé, sans guillemets, balises ni commentaire.
     """
 
     /// Corrige `text`. Si `onPartial` est fourni et `stream` activé dans la config,
@@ -34,9 +48,9 @@ enum Corrector {
             return
         }
         if config.stream, let onPartial {
-            streaming(request, input: text, onPartial: onPartial, completion: completion)
+            streaming(request, input: text, context: context, onPartial: onPartial, completion: completion)
         } else {
-            oneShot(request, input: text, completion: completion)
+            oneShot(request, input: text, context: context, completion: completion)
         }
     }
 
@@ -46,7 +60,7 @@ enum Corrector {
 
         var userContent = ""
         if !context.isEmpty {
-            userContent += "<contexte_precedent>\(context)</contexte_precedent>\n"
+            userContent += "<contexte_deja_insere>\(context)</contexte_deja_insere>\n"
         }
         userContent += "<texte>\(text)</texte>"
 
@@ -72,7 +86,7 @@ enum Corrector {
 
     // MARK: - Réponse en un bloc
 
-    private static func oneShot(_ request: URLRequest, input: String, completion: @escaping (String?) -> Void) {
+    private static func oneShot(_ request: URLRequest, input: String, context: String, completion: @escaping (String?) -> Void) {
         let started = Date()
         URLSession.shared.dataTask(with: request) { data, response, error in
             let ms = elapsed(since: started)
@@ -99,7 +113,7 @@ enum Corrector {
                 .filter { $0["type"] as? String == "text" }
                 .compactMap { $0["text"] as? String }
                 .joined()
-            let cleaned = clean(output)
+            let cleaned = plausible(clean(output), for: input, context: context)
             logResult(input: input, output: cleaned, summary: "\(ms) ms")
             DispatchQueue.main.async { completion(cleaned) }
         }.resume()
@@ -107,7 +121,7 @@ enum Corrector {
 
     // MARK: - Streaming (Server-Sent Events)
 
-    private static func streaming(_ request: URLRequest, input: String,
+    private static func streaming(_ request: URLRequest, input: String, context: String,
                                   onPartial: @escaping (String) -> Void,
                                   completion: @escaping (String?) -> Void) {
         let started = Date()
@@ -165,7 +179,7 @@ enum Corrector {
                 await MainActor.run { completion(nil) }
                 return
             }
-            let cleaned = clean(output)
+            let cleaned = plausible(clean(output), for: input, context: context)
             logResult(input: input, output: cleaned,
                       summary: "stream, 1er mot \(firstTokenMs.map(String.init) ?? "?") ms, total \(total) ms")
             await MainActor.run { completion(cleaned) }
@@ -191,6 +205,27 @@ enum Corrector {
         var s = partial.replacingOccurrences(of: "<texte>", with: "")
         if let range = s.range(of: "</texte>") { s = String(s[..<range.lowerBound]) }
         return String(s.drop(while: { $0.isWhitespace }))
+    }
+
+    /// Garde-fou : une correction ne rallonge presque pas le texte. Une réponse bien plus
+    /// longue veut dire que le modèle a parlé au lieu de corriger ; on garde alors le brut.
+    /// Second garde-fou : si la réponse commence par la fin du contexte, le modèle l'a recopié
+    /// et l'insérer dupliquerait du texte déjà présent dans le document.
+    private static func plausible(_ output: String?, for input: String, context: String) -> String? {
+        guard let output else { return nil }
+        let limit = Int(Double(input.count) * 1.3) + 12
+        if output.count > limit {
+            Log.write("Réponse rejetée (\(output.count) car. pour \(input.count) en entrée)")
+            return nil
+        }
+        let contextTail = String(context.trimmingCharacters(in: .whitespacesAndNewlines).suffix(10)).lowercased()
+        if contextTail.count >= 6,
+           !input.lowercased().contains(contextTail),
+           output.lowercased().prefix(contextTail.count + 40).contains(contextTail) {
+            Log.write("Réponse rejetée (contexte recopié)")
+            return nil
+        }
+        return output
     }
 
     /// Retire les éventuelles balises ou guillemets que le modèle aurait ajoutés.
