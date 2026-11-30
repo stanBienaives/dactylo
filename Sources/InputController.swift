@@ -1,0 +1,229 @@
+import Carbon
+import Cocoa
+import InputMethodKit
+
+/// Reçoit chaque frappe de l'application active.
+///
+/// Le texte tapé reste en « zone de composition » (souligné, pas encore dans le document).
+/// Quand une phrase se termine (« . », « ? », « ! » suivi d'une espace) ou sur Entrée,
+/// le segment part chez Claude ; le texte corrigé remplace alors la zone de composition.
+/// L'utilisateur peut continuer à taper pendant la correction : la suite reste composée.
+///
+/// - Entrée : corrige et valide (une seconde Entrée envoie le retour à la ligne à l'app).
+/// - Échap : valide le texte tel quel, sans correction.
+/// - Flèches, Tab, raccourcis ⌘/⌃, clic ailleurs : valide tel quel puis laisse passer.
+@objc(DactyloInputController)
+class DactyloInputController: IMKInputController {
+    /// Segment envoyé à Claude, en attente de correction.
+    private var pending = ""
+    /// Ce qui a été tapé depuis l'envoi de `pending`.
+    private var tail = ""
+    private var inFlight = false
+    private var flushOnArrival = false
+    private var requestID = 0
+    private var deadKeyState: UInt32 = 0
+    /// Derniers textes validés dans ce champ, donnés à Claude comme contexte.
+    private var history = ""
+
+    private var composed: String { pending + tail }
+    private static let noRange = NSRange(location: NSNotFound, length: NSNotFound)
+
+    override func recognizedEvents(_ sender: Any!) -> Int {
+        Int(NSEvent.EventTypeMask.keyDown.rawValue)
+    }
+
+    override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
+        guard let event, event.type == .keyDown, let client = sender as? IMKTextInput else { return false }
+
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags.contains(.command) || flags.contains(.control) {
+            commitRaw(client)
+            return false
+        }
+
+        switch event.keyCode {
+        case 36, 76: // Retour, Entrée du pavé
+            if composed.isEmpty { return false }
+            if inFlight {
+                flushOnArrival = true
+            } else {
+                startCorrection(client)
+            }
+            return true
+        case 53: // Échap
+            if composed.isEmpty { return false }
+            commitRaw(client)
+            return true
+        case 51: // Retour arrière
+            deadKeyState = 0
+            if !tail.isEmpty {
+                tail.removeLast()
+                updateMarked(client)
+                return true
+            }
+            // Rien à effacer côté composition : on laisse l'app gérer,
+            // sauf si une correction est en vol (on ne touche pas au segment envoyé).
+            return inFlight
+        case 48, 115, 116, 117, 119, 121, 123, 124, 125, 126: // Tab, Début, PgPréc, Suppr, Fin, PgSuiv, flèches
+            commitRaw(client)
+            return false
+        default:
+            break
+        }
+
+        guard let chars = translate(event) else { return false }
+        if chars.isEmpty {
+            // Touche morte (^, ¨) : on attend la touche suivante pour composer « ê ».
+            return deadKeyState != 0
+        }
+        if chars.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
+            commitRaw(client)
+            return false
+        }
+
+        tail += chars
+        updateMarked(client)
+
+        if !inFlight, chars == " ", endsSentence(tail.dropLast()) {
+            startCorrection(client)
+        }
+        return true
+    }
+
+    // MARK: - Cycle de correction
+
+    private func startCorrection(_ client: IMKTextInput) {
+        let segment = tail
+        guard !segment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            commitRaw(client)
+            return
+        }
+        pending = segment
+        tail = ""
+        inFlight = true
+        requestID += 1
+        let id = requestID
+        updateMarked(client)
+
+        let (lead, core, trail) = splitWhitespace(segment)
+        Corrector.correct(core, context: history) { [weak self] corrected in
+            guard let self, id == self.requestID else { return }
+            self.inFlight = false
+            let text = corrected.map { lead + $0 + trail } ?? segment
+            self.pending = ""
+            // insertText remplace toute la zone composée (pending + tail)…
+            client.insertText(text, replacementRange: Self.noRange)
+            self.remember(text)
+            // … on recompose donc ce qui a été tapé entre-temps.
+            if self.flushOnArrival {
+                self.flushOnArrival = false
+                if !self.tail.isEmpty { self.startCorrection(client) }
+            } else if self.tail.hasSuffix(" "), self.endsSentence(self.tail.dropLast()) {
+                self.startCorrection(client)
+            } else {
+                self.updateMarked(client)
+            }
+        }
+    }
+
+    /// Valide immédiatement la zone composée telle quelle, sans correction.
+    private func commitRaw(_ client: IMKTextInput) {
+        requestID += 1 // une correction en vol sera ignorée
+        inFlight = false
+        flushOnArrival = false
+        deadKeyState = 0
+        let text = composed
+        pending = ""
+        tail = ""
+        guard !text.isEmpty else { return }
+        client.insertText(text, replacementRange: Self.noRange)
+        remember(text)
+    }
+
+    override func commitComposition(_ sender: Any!) {
+        guard let client = sender as? IMKTextInput else { return }
+        commitRaw(client)
+    }
+
+    override func deactivateServer(_ sender: Any!) {
+        commitComposition(sender)
+        super.deactivateServer(sender)
+    }
+
+    // MARK: - Affichage de la zone composée
+
+    private func updateMarked(_ client: IMKTextInput) {
+        let text = composed
+        let attributed = NSMutableAttributedString(string: text)
+        let pendingLength = (pending as NSString).length
+        if pendingLength > 0 {
+            // Segment en cours de correction : souligné épais et grisé.
+            attributed.addAttributes([
+                .underlineStyle: NSUnderlineStyle.thick.rawValue,
+                .foregroundColor: NSColor.secondaryLabelColor,
+            ], range: NSRange(location: 0, length: pendingLength))
+        }
+        if attributed.length > pendingLength {
+            attributed.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue,
+                                    range: NSRange(location: pendingLength, length: attributed.length - pendingLength))
+        }
+        client.setMarkedText(attributed,
+                             selectionRange: NSRange(location: attributed.length, length: 0),
+                             replacementRange: Self.noRange)
+    }
+
+    // MARK: - Utilitaires
+
+    private func endsSentence(_ text: Substring) -> Bool {
+        guard let last = text.last else { return false }
+        return ".!?…".contains(last)
+    }
+
+    private func splitWhitespace(_ s: String) -> (String, String, String) {
+        let leadCount = s.prefix(while: { $0.isWhitespace }).count
+        let trailCount = s.reversed().prefix(while: { $0.isWhitespace }).count
+        let lead = String(s.prefix(leadCount))
+        let trail = String(s.suffix(trailCount))
+        let core = String(s.dropFirst(leadCount).dropLast(trailCount))
+        return (lead, core, trail)
+    }
+
+    private func remember(_ text: String) {
+        history = String((history + text).suffix(400))
+    }
+
+    /// Traduit la touche selon la disposition clavier active (AZERTY), touches mortes comprises.
+    private func translate(_ event: NSEvent) -> String? {
+        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else {
+            return event.characters
+        }
+        let layoutData = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
+
+        var modifiers: UInt32 = 0
+        let flags = event.modifierFlags
+        if flags.contains(.shift) { modifiers |= UInt32(shiftKey) }
+        if flags.contains(.capsLock) { modifiers |= UInt32(alphaLock) }
+        if flags.contains(.option) { modifiers |= UInt32(optionKey) }
+
+        var state = deadKeyState
+        var length = 0
+        var chars = [UniChar](repeating: 0, count: 8)
+        let status = layoutData.withUnsafeBytes { buffer -> OSStatus in
+            guard let base = buffer.baseAddress else { return -1 }
+            return UCKeyTranslate(base.assumingMemoryBound(to: UCKeyboardLayout.self),
+                                  event.keyCode,
+                                  UInt16(kUCKeyActionDown),
+                                  (modifiers >> 8) & 0xFF,
+                                  UInt32(LMGetKbdType()),
+                                  0,
+                                  &state,
+                                  chars.count,
+                                  &length,
+                                  &chars)
+        }
+        deadKeyState = state
+        guard status == noErr else { return event.characters }
+        return String(utf16CodeUnits: chars, count: length)
+    }
+}
