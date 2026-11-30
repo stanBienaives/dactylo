@@ -25,7 +25,8 @@ Prérequis : macOS 14 ou plus récent, Mac Apple Silicon ou Intel.
   le souligné. Pendant la correction (1 à 2 s), elle est grisée et on peut continuer à taper.
 - **Entrée** : corrige et valide. Une seconde Entrée envoie le message ou va à la ligne.
 - **Échap** : valide tel quel, sans correction.
-- Textes de moins de 10 caractères (« ok merci. ») : validés tels quels, sans attente.
+- Textes de moins de 10 caractères (« ok merci. ») : validés tels quels, sans attente,
+  et une seule Entrée suffit.
 - Flèches, Tab, raccourcis ⌘ ou ⌃, clic ailleurs : valide tel quel.
 - En cas d'échec (réseau, clé invalide, délai dépassé), le texte brut est inséré : rien n'est perdu.
 

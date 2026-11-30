@@ -44,6 +44,11 @@ class DactyloInputController: IMKInputController {
         switch event.keyCode {
         case 36, 76: // Retour, Entrée du pavé
             if composed.isEmpty { return false }
+            // Texte court, pas de correction : on valide et l'Entrée passe à l'app directement.
+            if !inFlight, tail.trimmingCharacters(in: .whitespacesAndNewlines).count < Config.shared.minChars {
+                commitRaw(client)
+                return false
+            }
             if inFlight {
                 flushOnArrival = true
             } else {
