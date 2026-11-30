@@ -13,6 +13,8 @@ struct Config {
     let timeout: TimeInterval
     /// En dessous de ce nombre de caractères (espaces de bord exclus), pas de correction.
     let minChars: Int
+    /// Affiche la correction au fil de l'eau (streaming) au lieu d'attendre la réponse complète.
+    let stream: Bool
 
     static var path: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -31,7 +33,8 @@ struct Config {
             model: json["model"] as? String ?? "claude-haiku-5-5",
             logText: json["log_text"] as? Bool ?? false,
             timeout: json["timeout"] as? Double ?? 8,
-            minChars: json["min_chars"] as? Int ?? 10
+            minChars: json["min_chars"] as? Int ?? 10,
+            stream: json["stream"] as? Bool ?? false
         )
     }
 }

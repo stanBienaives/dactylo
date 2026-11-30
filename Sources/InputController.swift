@@ -25,6 +25,11 @@ class DactyloInputController: IMKInputController {
     /// Derniers textes validés dans ce champ, donnés à Claude comme contexte.
     private var history = ""
 
+    /// En streaming : version affichée du segment en vol (début corrigé + reste du texte brut)
+    /// et longueur UTF-16 de la partie déjà corrigée.
+    private var pendingShown: String?
+    private var pendingShownCorrected = 0
+
     private var composed: String { pending + tail }
     private static let noRange = NSRange(location: NSNotFound, length: NSNotFound)
 
@@ -112,9 +117,19 @@ class DactyloInputController: IMKInputController {
         updateMarked(client)
 
         let (lead, core, trail) = splitWhitespace(segment)
-        Corrector.correct(core, context: history) { [weak self] corrected in
+        let onPartial: (String) -> Void = { [weak self] partial in
+            guard let self, id == self.requestID else { return }
+            // Le texte corrigé recouvre le texte brut de gauche à droite.
+            let rawRest = String(core.dropFirst(partial.count))
+            let corrected = lead + partial
+            self.pendingShown = corrected + rawRest + trail
+            self.pendingShownCorrected = (corrected as NSString).length
+            self.updateMarked(client)
+        }
+        Corrector.correct(core, context: history, onPartial: onPartial) { [weak self] corrected in
             guard let self, id == self.requestID else { return }
             self.inFlight = false
+            self.pendingShown = nil
             let text = corrected.map { lead + $0 + trail } ?? segment
             self.pending = ""
             // insertText remplace toute la zone composée (pending + tail)…
@@ -138,6 +153,7 @@ class DactyloInputController: IMKInputController {
         inFlight = false
         flushOnArrival = false
         deadKeyState = 0
+        pendingShown = nil
         let text = composed
         pending = ""
         tail = ""
@@ -159,15 +175,16 @@ class DactyloInputController: IMKInputController {
     // MARK: - Affichage de la zone composée
 
     private func updateMarked(_ client: IMKTextInput) {
-        let text = composed
-        let attributed = NSMutableAttributedString(string: text)
-        let pendingLength = (pending as NSString).length
+        let head = pending.isEmpty ? "" : (pendingShown ?? pending)
+        let attributed = NSMutableAttributedString(string: head + tail)
+        let pendingLength = (head as NSString).length
         if pendingLength > 0 {
-            // Segment en cours de correction : souligné épais et grisé.
-            attributed.addAttributes([
-                .underlineStyle: NSUnderlineStyle.thick.rawValue,
-                .foregroundColor: NSColor.secondaryLabelColor,
-            ], range: NSRange(location: 0, length: pendingLength))
+            // Segment en cours de correction : souligné épais ; la partie pas encore corrigée est grisée.
+            let correctedLength = pendingShown == nil ? 0 : min(pendingShownCorrected, pendingLength)
+            attributed.addAttribute(.underlineStyle, value: NSUnderlineStyle.thick.rawValue,
+                                    range: NSRange(location: 0, length: pendingLength))
+            attributed.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor,
+                                    range: NSRange(location: correctedLength, length: pendingLength - correctedLength))
         }
         if attributed.length > pendingLength {
             attributed.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue,
