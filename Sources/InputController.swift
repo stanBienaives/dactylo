@@ -28,6 +28,7 @@ class DactyloInputController: IMKInputController {
     /// En streaming : version affichée du segment en vol (début corrigé + reste du texte brut)
     /// et longueur UTF-16 de la partie déjà corrigée.
     private var pendingShown: String?
+    private var pauseTimer: DispatchWorkItem?
     private var pendingShownCorrected = 0
 
     private var composed: String { pending + tail }
@@ -69,6 +70,7 @@ class DactyloInputController: IMKInputController {
             if !tail.isEmpty {
                 tail.removeLast()
                 updateMarked(client)
+                schedulePause(client)
                 return true
             }
             // Rien à effacer côté composition : on laisse l'app gérer,
@@ -96,21 +98,51 @@ class DactyloInputController: IMKInputController {
 
         if !inFlight, chars == " ", endsSentence(tail.dropLast()) {
             startCorrection(client)
+        } else {
+            schedulePause(client)
         }
         return true
     }
 
     // MARK: - Cycle de correction
 
-    private func startCorrection(_ client: IMKTextInput) {
-        let segment = tail
+    /// Correction à la pause : après `pause_ms` sans frappe, corrige les mots terminés.
+    private func schedulePause(_ client: IMKTextInput) {
+        pauseTimer?.cancel()
+        let delay = Config.shared.pauseMs
+        guard delay > 0 else { return }
+        let item = DispatchWorkItem { [weak self] in self?.pauseElapsed(client) }
+        pauseTimer = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delay), execute: item)
+    }
+
+    private func pauseElapsed(_ client: IMKTextInput) {
+        guard !inFlight, let last = tail.last else { return }
+        // Le mot en cours de frappe reste composé : on ne corrige que jusqu'au dernier séparateur.
+        let rest: String
+        if last.isWhitespace || ",;:.!?…".contains(last) {
+            rest = ""
+        } else if let space = tail.lastIndex(where: { $0.isWhitespace }) {
+            rest = String(tail[tail.index(after: space)...])
+        } else {
+            return
+        }
+        let segment = tail.dropLast(rest.count)
+        guard segment.trimmingCharacters(in: .whitespacesAndNewlines).count >= Config.shared.minChars else { return }
+        startCorrection(client, keeping: rest)
+    }
+
+    /// Envoie `tail` en correction, sauf son suffixe `keeping` qui reste en composition.
+    private func startCorrection(_ client: IMKTextInput, keeping rest: String = "") {
+        pauseTimer?.cancel()
+        let segment = String(tail.dropLast(rest.count))
         // Texte trop court : la correction apporte peu et l'attente se sent, on valide tel quel.
         guard segment.trimmingCharacters(in: .whitespacesAndNewlines).count >= Config.shared.minChars else {
             commitRaw(client)
             return
         }
         pending = segment
-        tail = ""
+        tail = rest
         inFlight = true
         requestID += 1
         let id = requestID
@@ -143,6 +175,8 @@ class DactyloInputController: IMKInputController {
                 self.startCorrection(client)
             } else {
                 self.updateMarked(client)
+                // Une pause a pu s'écouler pendant la correction : on relance le décompte.
+                if !self.tail.isEmpty { self.schedulePause(client) }
             }
         }
     }
@@ -154,6 +188,7 @@ class DactyloInputController: IMKInputController {
         flushOnArrival = false
         deadKeyState = 0
         pendingShown = nil
+        pauseTimer?.cancel()
         let text = composed
         pending = ""
         tail = ""

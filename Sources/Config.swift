@@ -15,6 +15,8 @@ struct Config {
     let minChars: Int
     /// Affiche la correction au fil de l'eau (streaming) au lieu d'attendre la réponse complète.
     let stream: Bool
+    /// Délai sans frappe (ms) au bout duquel les mots terminés sont corrigés. 0 = désactivé.
+    let pauseMs: Int
 
     static var path: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -34,7 +36,8 @@ struct Config {
             logText: json["log_text"] as? Bool ?? false,
             timeout: json["timeout"] as? Double ?? 8,
             minChars: json["min_chars"] as? Int ?? 10,
-            stream: json["stream"] as? Bool ?? false
+            stream: json["stream"] as? Bool ?? false,
+            pauseMs: json["pause_ms"] as? Int ?? 0
         )
     }
 }

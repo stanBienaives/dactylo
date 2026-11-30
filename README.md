@@ -50,6 +50,7 @@ automatiquement par macOS. Rien n'est conservé localement, sauf si vous activez
 | `log_text` | `false` | Écrit le texte avant/après dans le log (pour régler le prompt) |
 | `timeout` | `8` | Délai max en secondes avant insertion du texte brut |
 | `min_chars` | `10` | En dessous de ce nombre de caractères, le texte est validé sans correction |
+| `pause_ms` | `0` | Expérimental : après ce délai sans frappe (ex. `1000`), les mots terminés sont corrigés sans attendre la fin de phrase. Le mot en cours reste intact. `0` désactive |
 | `stream` | `false` | Expérimental : la correction s'affiche au fil de l'eau, en recouvrant le texte brut de gauche à droite |
 
 Après une modification : `pkill -x Dactylo` (macOS le relance à la frappe suivante).
